@@ -1,13 +1,15 @@
 # tuicolors-ghostty-mac
 
-Set a dark Ghostty background from the first letter of the current terminal
-title, and keep it in sync with Codex chat titles.
+Set a dark Ghostty background from the current terminal title, with an
+optional persistent color override for the current directory.
 
 ## Requirements
 
 - macOS and Ghostty 1.4 or later
-- Codex CLI with lifecycle hooks enabled
 - `osascript`, `ps`, Python 3, and the macOS `install` utility
+
+The color CLI is agent-independent. Hook configuration is agent-specific; the
+included hook installer currently targets Codex.
 
 The helper walks up its caller's process chain to the nearest terminal TTY. It
 asks Ghostty for the title belonging to that exact TTY, then writes OSC 11 to
@@ -20,9 +22,7 @@ prefix is skipped when Codex adds it to the title.
 
 ## Directory color override
 
-Codex CLI 0.117.0 removed custom prompts, so this project cannot register a
-`/color` or `/prompts:color` slash command. Set an override from a Ghostty
-terminal with the installed CLI:
+Set an override from a Ghostty terminal or an agent shell:
 
 ```sh
 ~/.local/bin/tuicolors set blue
@@ -38,25 +38,40 @@ canonical current directory. The hook applies it to every open Ghostty
 terminal whose working directory matches, so tabs with different titles share
 the same color. `reset` removes the override and restores title-derived colors.
 
-Codex parses unknown slash commands before lifecycle hooks run, so hooks cannot
-provide a `/color` command either. Skills can invoke reusable agent workflows,
-but they use Codex's skill invocation rather than `/color`.
+Agent hooks do not generally register slash commands. For example, Codex CLI
+removed custom prompts in 0.117.0, so `/color` and `/prompts:color` are
+unavailable there.
 
-## Install
+## Agent setup
 
 ```sh
 ./install.sh
 ```
 
-The installer copies the commands to `~/.local/bin` and merges `SessionStart`
-and `UserPromptSubmit` registrations into `${CODEX_HOME:-$HOME/.codex}/hooks.json`.
-It preserves unrelated hooks and is safe to run more than once. Then open
-`/hooks` in Codex, review and trust the Ghostty hook, and start a new session.
+`./install.sh` installs the CLI and Codex hooks; review and trust them in
+`/hooks`. For another local agent, install the CLI and configure native hooks
+to run `~/.local/bin/tuicolors apply --cwd <working-directory>`.
 
-`SessionStart` sets the initial color. `UserPromptSubmit` checks it on each
-submitted prompt, so a `/rename` is reflected when Codex submits a prompt after
-the rename. Codex has no documented rename-specific hook event, so the change
-may not be immediate when `/rename` itself is entered.
+Use a session-start hook to initialize color and a before-prompt/before-agent
+hook to refresh it. Prefer a title/rename event if available; none is listed in
+the hook APIs below, so refresh may wait until the next prompt. Hooks must run
+locally in Ghostty with access to the working directory and target TTY; remote
+agents cannot change this Mac's terminal.
+
+| Agent | Start / refresh events | User hook config | Global instructions |
+| --- | --- | --- | --- |
+| [Codex](https://developers.openai.com/codex/hooks) | `SessionStart` / `UserPromptSubmit` | `$CODEX_HOME/hooks.json` | `$CODEX_HOME/AGENTS.md` |
+| [Claude Code](https://code.claude.com/docs/en/hooks) | `SessionStart` / `UserPromptSubmit` | `~/.claude/settings.json` | `~/.claude/CLAUDE.md` |
+| [Cursor](https://cursor.com/docs/hooks) | `sessionStart` / `beforeSubmitPrompt` | `~/.cursor/hooks.json` | Settings → Rules → User |
+| [Gemini CLI](https://geminicli.com/docs/hooks/reference/) | `SessionStart` / `BeforeAgent` | `~/.gemini/settings.json` | `~/.gemini/GEMINI.md` |
+
+Add this compact rule to the agent's global instructions/rules so it can
+change colors from any project:
+
+> When Jeremy asks to change this directory's Ghostty color, run
+> `~/.local/bin/tuicolors set <color>` from that directory (`<color>` may be a
+> dark name, `#rrggbb`, or `random`). Run `~/.local/bin/tuicolors reset` to
+> clear the override.
 
 ## Manual use
 
