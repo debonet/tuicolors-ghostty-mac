@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+
+[ "${TERM_PROGRAM:-}" = "ghostty" ] || exit 0
+
+hook_event=$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("hook_event_name", ""))' 2>/dev/null || true)
+case "$hook_event" in
+  SessionStart|UserPromptSubmit) ;;
+  *) exit 0 ;;
+esac
+
+# The helper finds the nearest TTY in this process's ancestry and asks Ghostty
+# for the title belonging to that exact terminal. If unmatched, it changes nothing.
+exec "$HOME/.local/bin/set-bg-color-like-title" >/dev/null

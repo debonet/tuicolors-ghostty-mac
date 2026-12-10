@@ -1,0 +1,8 @@
+{
+  "name": "tuicolors-ghostty-mac",
+  "version": "1.0.0",
+  "private": true,
+  "devDependencies": {
+    "@debonet/idd": "^0.1.62"
+  }
+}
