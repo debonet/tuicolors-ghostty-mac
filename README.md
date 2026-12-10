@@ -20,13 +20,15 @@ prefix is skipped when Codex adds it to the title.
 
 ## Directory color override
 
-Restart Codex after installation, then use the custom prompt command:
+Codex CLI 0.117.0 removed custom prompts, so this project cannot register a
+`/color` or `/prompts:color` slash command. Set an override from a Ghostty
+terminal with the installed CLI:
 
-```text
-/prompts:color blue
-/prompts:color #203050
-/prompts:color random
-/prompts:color reset
+```sh
+~/.local/bin/tuicolors set blue
+~/.local/bin/tuicolors set '#203050'
+~/.local/bin/tuicolors set random
+~/.local/bin/tuicolors reset
 ```
 
 Named colors use the fixed dark palette. Hex colors are saved exactly as
@@ -36,11 +38,9 @@ canonical current directory. The hook applies it to every open Ghostty
 terminal whose working directory matches, so tabs with different titles share
 the same color. `reset` removes the override and restores title-derived colors.
 
-Codex parses `/color` as an unknown built-in command before lifecycle hooks
-run. This installer therefore registers `/prompts:color` using Codex's custom
-prompt mechanism. It appears in the slash menu and passes its trailing
-argument to the prompt. Codex currently marks custom prompts as deprecated;
-skills are the supported successor, but use a different invocation.
+Codex parses unknown slash commands before lifecycle hooks run, so hooks cannot
+provide a `/color` command either. Skills can invoke reusable agent workflows,
+but they use Codex's skill invocation rather than `/color`.
 
 ## Install
 
@@ -48,9 +48,8 @@ skills are the supported successor, but use a different invocation.
 ./install.sh
 ```
 
-The installer copies the commands to `~/.local/bin`, installs
-`${CODEX_HOME:-$HOME/.codex}/prompts/color.md`, and merges `SessionStart` and
-`UserPromptSubmit` registrations into `hooks.json`.
+The installer copies the commands to `~/.local/bin` and merges `SessionStart`
+and `UserPromptSubmit` registrations into `${CODEX_HOME:-$HOME/.codex}/hooks.json`.
 It preserves unrelated hooks and is safe to run more than once. Then open
 `/hooks` in Codex, review and trust the Ghostty hook, and start a new session.
 

@@ -6,18 +6,11 @@ bin_dir="$HOME/.local/bin"
 codex_home=${CODEX_HOME:-"$HOME/.codex"}
 hooks_file="$codex_home/hooks.json"
 hook_command="$bin_dir/codex-ghostty-title-color-hook"
-prompt_dir="$codex_home/prompts"
-prompt_file="$prompt_dir/color.md"
 
-install -d -m 755 "$bin_dir" "$codex_home" "$prompt_dir"
+install -d -m 755 "$bin_dir" "$codex_home"
 install -m 755 "$project_dir/bin/tuicolors" "$bin_dir/tuicolors"
 install -m 755 "$project_dir/bin/set-bg-color-like-title" "$bin_dir/set-bg-color-like-title"
 install -m 755 "$project_dir/bin/codex-ghostty-title-color-hook" "$hook_command"
-if [ -e "$prompt_file" ] && ! cmp -s "$project_dir/prompts/color.md" "$prompt_file"; then
-  printf 'Refusing to overwrite existing prompt: %s\n' "$prompt_file" >&2
-  exit 1
-fi
-install -m 644 "$project_dir/prompts/color.md" "$prompt_file"
 
 python3 - "$hooks_file" "$hook_command" <<'PY'
 import json
@@ -73,4 +66,4 @@ os.replace(temporary, hooks_file)
 PY
 
 printf 'Installed tuicolors and Codex hooks.\n'
-printf 'Open /hooks in Codex to review and trust the hook. Restart Codex to load /prompts:color.\n'
+printf 'Open /hooks in Codex to review and trust the hook.\n'
