@@ -20,13 +20,13 @@ prefix is skipped when Codex adds it to the title.
 
 ## Directory color override
 
-Type one of these in a Codex Ghostty session:
+Restart Codex after installation, then use the custom prompt command:
 
 ```text
-/color blue
-/color #203050
-/color random
-/color reset
+/prompts:color blue
+/prompts:color #203050
+/prompts:color random
+/prompts:color reset
 ```
 
 Named colors use the fixed dark palette. Hex colors are saved exactly as
@@ -36,9 +36,11 @@ canonical current directory. The hook applies it to every open Ghostty
 terminal whose working directory matches, so tabs with different titles share
 the same color. `reset` removes the override and restores title-derived colors.
 
-The hook handles `/color` submissions before they reach the model. This
-command is handled by the hook and does not appear as a native Codex slash-menu
-entry.
+Codex parses `/color` as an unknown built-in command before lifecycle hooks
+run. This installer therefore registers `/prompts:color` using Codex's custom
+prompt mechanism. It appears in the slash menu and passes its trailing
+argument to the prompt. Codex currently marks custom prompts as deprecated;
+skills are the supported successor, but use a different invocation.
 
 ## Install
 
@@ -46,8 +48,9 @@ entry.
 ./install.sh
 ```
 
-The installer copies the commands to `~/.local/bin` and merges `SessionStart`
-and `UserPromptSubmit` registrations into `${CODEX_HOME:-$HOME/.codex}/hooks.json`.
+The installer copies the commands to `~/.local/bin`, installs
+`${CODEX_HOME:-$HOME/.codex}/prompts/color.md`, and merges `SessionStart` and
+`UserPromptSubmit` registrations into `hooks.json`.
 It preserves unrelated hooks and is safe to run more than once. Then open
 `/hooks` in Codex, review and trust the Ghostty hook, and start a new session.
 
