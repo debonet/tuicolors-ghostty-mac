@@ -14,9 +14,31 @@ asks Ghostty for the title belonging to that exact TTY, then writes OSC 11 to
 the same device. If it cannot identify exactly one matching Ghostty terminal,
 it exits without changing a background.
 
-The first A–Z letter in the terminal title selects one of the fixed dark
-shades in `bin/set-bg-color-like-title`. The transient `Action Required |`
+Without an override, the first A–Z letter in the terminal title selects one of
+the fixed dark shades in `bin/tuicolors`. The transient `Action Required |`
 prefix is skipped when Codex adds it to the title.
+
+## Directory color override
+
+Type one of these in a Codex Ghostty session:
+
+```text
+/color blue
+/color #203050
+/color random
+/color reset
+```
+
+Named colors use the fixed dark palette. Hex colors are saved exactly as
+entered. `random` generates and saves a dark color. The override is stored in
+`~/.config/tuicolors-ghostty-mac/directory-colors.json`, keyed by the
+canonical current directory. The hook applies it to every open Ghostty
+terminal whose working directory matches, so tabs with different titles share
+the same color. `reset` removes the override and restores title-derived colors.
+
+The hook handles `/color` submissions before they reach the model. This
+command is handled by the hook and does not appear as a native Codex slash-menu
+entry.
 
 ## Install
 
@@ -24,7 +46,7 @@ prefix is skipped when Codex adds it to the title.
 ./install.sh
 ```
 
-The installer copies both commands to `~/.local/bin` and merges `SessionStart`
+The installer copies the commands to `~/.local/bin` and merges `SessionStart`
 and `UserPromptSubmit` registrations into `${CODEX_HOME:-$HOME/.codex}/hooks.json`.
 It preserves unrelated hooks and is safe to run more than once. Then open
 `/hooks` in Codex, review and trust the Ghostty hook, and start a new session.

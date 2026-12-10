@@ -1,14 +1,62 @@
-#!/bin/sh
-set -eu
+#!/usr/bin/env python3
+"""Apply Ghostty colors from Codex lifecycle hooks and handle /color input."""
 
-[ "${TERM_PROGRAM:-}" = "ghostty" ] || exit 0
+import json
+import os
+import shlex
+import subprocess
+import sys
 
-hook_event=$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("hook_event_name", ""))' 2>/dev/null || true)
-case "$hook_event" in
-  SessionStart|UserPromptSubmit) ;;
-  *) exit 0 ;;
-esac
 
-# The helper finds the nearest TTY in this process's ancestry and asks Ghostty
-# for the title belonging to that exact terminal. If unmatched, it changes nothing.
-exec "$HOME/.local/bin/set-bg-color-like-title" >/dev/null
+if os.environ.get("TERM_PROGRAM") != "ghostty":
+    raise SystemExit(0)
+
+try:
+    event = json.load(sys.stdin)
+except (json.JSONDecodeError, OSError):
+    raise SystemExit(0)
+
+event_name = event.get("hook_event_name", "")
+if event_name not in {"SessionStart", "UserPromptSubmit"}:
+    raise SystemExit(0)
+
+cwd = event.get("cwd") or os.getcwd()
+binary = os.path.join(os.path.expanduser("~"), ".local", "bin", "tuicolors")
+
+
+def block(reason: str) -> None:
+    print(json.dumps({"decision": "block", "reason": reason}))
+
+
+def run(*arguments: str) -> tuple[int, str]:
+    result = subprocess.run(
+        [binary, *arguments, "--cwd", cwd],
+        text=True,
+        capture_output=True,
+    )
+    return result.returncode, (result.stdout + result.stderr).strip()
+
+
+if event_name == "UserPromptSubmit":
+    prompt = event.get("prompt", "")
+    try:
+        words = shlex.split(prompt, comments=False)
+    except ValueError as exc:
+        if prompt.lstrip().startswith("/color"):
+            block(f"/color: {exc}")
+        raise SystemExit(0)
+
+    if words and words[0] == "/color":
+        if len(words) != 2:
+            block("Usage: /color blue | /color #rrggbb | /color random | /color reset")
+            raise SystemExit(0)
+        if words[1].lower() == "reset":
+            code, message = run("reset")
+        else:
+            code, message = run("set", words[1])
+        block(message if code == 0 else f"/color failed: {message}")
+        raise SystemExit(0)
+
+code, message = run("apply")
+if code != 0:
+    print(message, file=sys.stderr)

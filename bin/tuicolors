@@ -1,0 +1,237 @@
+#!/usr/bin/env python3
+"""Set Ghostty terminal backgrounds by title or directory override."""
+
+from __future__ import annotations
+
+import argparse
+import colorsys
+import fcntl
+import json
+import os
+import re
+import secrets
+import subprocess
+import sys
+from pathlib import Path
+
+
+PALETTE = {
+    "amber": "#332400",
+    "blue": "#101b38",
+    "cyan": "#082b35",
+    "denim": "#112538",
+    "emerald": "#0c2c1e",
+    "fuchsia": "#2d102b",
+    "green": "#102914",
+    "heliotrope": "#251331",
+    "indigo": "#17143a",
+    "jade": "#0d2b25",
+    "khaki": "#2b2916",
+    "lavender": "#241930",
+    "magenta": "#300d25",
+    "navy": "#0c1b32",
+    "ochre": "#302006",
+    "purple": "#21102f",
+    "quartz": "#24242a",
+    "red": "#301015",
+    "scarlet": "#34120b",
+    "teal": "#092a2a",
+    "ultramarine": "#11193a",
+    "violet": "#211039",
+    "wine": "#2e101e",
+    "xanadu": "#1d2a20",
+    "yellow": "#30290a",
+    "zaffre": "#101939",
+}
+LETTER_COLORS = dict(zip("ABCDEFGHIJKLMNOPQRSTUVWXYZ", PALETTE.values()))
+TITLE_STATUS_PREFIX = re.compile(r"^.*Action Required\s*\|\s*")
+HEX_COLOR = re.compile(r"^#[0-9a-fA-F]{6}$")
+TTY_NAME = re.compile(r"^ttys[0-9]+$")
+
+
+def canonical_directory(path: str) -> str:
+    return os.path.realpath(os.path.expanduser(path))
+
+
+def config_directory() -> Path:
+    root = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
+    return Path(root) / "tuicolors-ghostty-mac"
+
+
+def override_file() -> Path:
+    return config_directory() / "directory-colors.json"
+
+
+def load_overrides() -> dict[str, str]:
+    path = override_file()
+    if not path.exists():
+        return {}
+    try:
+        payload = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RuntimeError(f"cannot read {path}: {exc}") from exc
+    directories = payload.get("directories", {}) if isinstance(payload, dict) else {}
+    if not isinstance(directories, dict):
+        raise RuntimeError(f"invalid directory-color data in {path}")
+    result = {str(key): str(value) for key, value in directories.items()}
+    if any(not HEX_COLOR.fullmatch(value) for value in result.values()):
+        raise RuntimeError(f"invalid color value in {path}")
+    return result
+
+
+def save_override(directory: str, color: str | None) -> None:
+    folder = config_directory()
+    folder.mkdir(parents=True, exist_ok=True)
+    lock_path = folder / ".lock"
+    with lock_path.open("a") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        current = load_overrides()
+        if color is None:
+            current.pop(directory, None)
+        else:
+            current[directory] = color
+        path = override_file()
+        temporary = folder / f"directory-colors.json.tmp.{os.getpid()}"
+        temporary.write_text(json.dumps({"version": 1, "directories": current}, indent=2) + "\n")
+        os.replace(temporary, path)
+
+
+def get_terminal_records() -> list[dict[str, str]]:
+    script = '\n'.join(
+        [
+            'tell application "Ghostty"',
+            'set outputText to ""',
+            'repeat with terminalItem in every terminal',
+            'set outputText to outputText & (tty of terminalItem) & (ASCII character 9) & (working directory of terminalItem) & (ASCII character 9) & (name of terminalItem) & linefeed',
+            'end repeat',
+            'return outputText',
+            'end tell',
+        ]
+    )
+    result = subprocess.run(["osascript", "-e", script], text=True, capture_output=True)
+    if result.returncode:
+        raise RuntimeError(result.stderr.strip() or "Ghostty AppleScript query failed")
+    terminals = []
+    for line in result.stdout.splitlines():
+        fields = line.split("\t", 2)
+        if len(fields) != 3:
+            continue
+        tty, directory, title = fields
+        if tty.startswith("/dev/") and directory:
+            terminals.append({"tty": tty, "directory": canonical_directory(directory), "title": title})
+    return terminals
+
+
+def nearest_tty() -> str:
+    pid = os.getppid()
+    for _ in range(32):
+        if pid <= 1:
+            break
+        result = subprocess.run(["ps", "-p", str(pid), "-o", "tty="], text=True, capture_output=True)
+        tty = result.stdout.strip()
+        if TTY_NAME.fullmatch(tty):
+            return f"/dev/{tty}"
+        result = subprocess.run(["ps", "-p", str(pid), "-o", "ppid="], text=True, capture_output=True)
+        try:
+            pid = int(result.stdout.strip())
+        except ValueError:
+            break
+    raise RuntimeError("could not identify a terminal TTY in the caller ancestry")
+
+
+def title_color(title: str) -> str:
+    cleaned = TITLE_STATUS_PREFIX.sub("", title)
+    match = re.search(r"[A-Za-z]", cleaned)
+    if not match:
+        raise RuntimeError(f"no A–Z letter found in terminal title: {title!r}")
+    return LETTER_COLORS[match.group(0).upper()]
+
+
+def random_dark_color() -> str:
+    hue = secrets.randbelow(3600) / 3600
+    saturation = 0.58 + secrets.randbelow(33) / 100
+    value = 0.27 + secrets.randbelow(20) / 100
+    rgb = colorsys.hsv_to_rgb(hue, saturation, value)
+    return "#" + "".join(f"{round(channel * 255):02x}" for channel in rgb)
+
+
+def parse_color(value: str) -> str:
+    lowered = value.lower()
+    if lowered == "random":
+        return random_dark_color()
+    if lowered in PALETTE:
+        return PALETTE[lowered]
+    if HEX_COLOR.fullmatch(value):
+        return value.lower()
+    names = ", ".join(PALETTE)
+    raise RuntimeError(f"use a color name ({names}), #rrggbb, or random")
+
+
+def write_color(tty: str, color: str) -> None:
+    if not re.fullmatch(r"/dev/ttys[0-9]+", tty):
+        raise RuntimeError(f"refusing to write to an unexpected terminal device: {tty}")
+    with open(tty, "w") as terminal:
+        terminal.write(f"\033]11;{color}\033\\")
+
+
+def set_directory(directory: str, color: str) -> int:
+    matching = [term for term in get_terminal_records() if term["directory"] == directory]
+    save_override(directory, color)
+    for terminal in matching:
+        write_color(terminal["tty"], color)
+    print(f"Saved {color} for {directory}; updated {len(matching)} Ghostty terminal(s).")
+    return 0
+
+
+def reset_directory(directory: str) -> int:
+    terminals = [term for term in get_terminal_records() if term["directory"] == directory]
+    save_override(directory, None)
+    for terminal in terminals:
+        write_color(terminal["tty"], title_color(terminal["title"]))
+    print(f"Removed the color override for {directory}; restored title colors on {len(terminals)} Ghostty terminal(s).")
+    return 0
+
+
+def apply(directory: str) -> int:
+    overrides = load_overrides()
+    if directory in overrides:
+        color = overrides[directory]
+        terminals = [term for term in get_terminal_records() if term["directory"] == directory]
+        for terminal in terminals:
+            write_color(terminal["tty"], color)
+        return 0
+
+    tty = nearest_tty()
+    matches = [term for term in get_terminal_records() if term["tty"] == tty]
+    if len(matches) != 1:
+        raise RuntimeError(f"expected one Ghostty terminal for {tty}; found {len(matches)}")
+    write_color(tty, title_color(matches[0]["title"]))
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(prog="tuicolors")
+    commands = parser.add_subparsers(dest="action", required=True)
+    apply_parser = commands.add_parser("apply", help="apply a directory override or title-derived color")
+    apply_parser.add_argument("--cwd", default=os.getcwd())
+    set_parser = commands.add_parser("set", help="save and apply a directory color")
+    set_parser.add_argument("color")
+    set_parser.add_argument("--cwd", default=os.getcwd())
+    reset_parser = commands.add_parser("reset", help="remove a directory override")
+    reset_parser.add_argument("--cwd", default=os.getcwd())
+    args = parser.parse_args()
+
+    try:
+        directory = canonical_directory(args.cwd)
+        if args.action == "apply":
+            return apply(directory)
+        if args.action == "set":
+            return set_directory(directory, parse_color(args.color))
+        return reset_directory(directory)
+    except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+        print(f"tuicolors: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

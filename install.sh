@@ -8,6 +8,7 @@ hooks_file="$codex_home/hooks.json"
 hook_command="$bin_dir/codex-ghostty-title-color-hook"
 
 install -d -m 755 "$bin_dir" "$codex_home"
+install -m 755 "$project_dir/bin/tuicolors" "$bin_dir/tuicolors"
 install -m 755 "$project_dir/bin/set-bg-color-like-title" "$bin_dir/set-bg-color-like-title"
 install -m 755 "$project_dir/bin/codex-ghostty-title-color-hook" "$hook_command"
 
@@ -64,5 +65,5 @@ temporary.write_text(json.dumps(config, indent=2) + "\n")
 os.replace(temporary, hooks_file)
 PY
 
-printf 'Installed Ghostty title-color helper and Codex hooks.\n'
+printf 'Installed tuicolors and Codex hooks.\n'
 printf 'Open /hooks in Codex to review and trust the hook, then start a new session.\n'
