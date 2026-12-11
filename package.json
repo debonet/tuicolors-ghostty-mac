@@ -1,7 +1,10 @@
 {
-  "name": "tuicolors-ghostty-mac",
+  "name": "tuicolors",
   "version": "1.1.1",
   "private": true,
+  "scripts": {
+    "test": "python3 -B -m unittest discover -s test"
+  },
   "devDependencies": {
     "@debonet/idd": "^0.1.62"
   }

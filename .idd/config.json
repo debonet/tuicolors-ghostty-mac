@@ -1,0 +1,9 @@
+{
+  "questionnaire": {
+    "provider": "github-issues"
+  },
+  "liveCoordination": {
+    "provider": "github-issues",
+    "claimSettleIntervalSeconds": 30
+  }
+}

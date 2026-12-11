@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Apply title-derived or per-directory Ghostty colors from Codex hooks."""
+"""Apply title-derived or per-directory terminal colors from Codex hooks."""
 
 import json
 import os
@@ -7,7 +7,7 @@ import subprocess
 import sys
 
 
-if os.environ.get("TERM_PROGRAM") != "ghostty":
+if not os.environ.get("TERM_PROGRAM"):
     raise SystemExit(0)
 
 try:

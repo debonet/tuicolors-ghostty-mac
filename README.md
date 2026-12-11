@@ -1,11 +1,12 @@
-# tuicolors-ghostty-mac
+# tuicolors
 
 Set a dark Ghostty background from the current terminal title, with an
-optional persistent color override for the current directory.
+optional persistent color override for the current directory. Terminal
+discovery and OSC 11 output are behind platform adapters.
 
 ## Requirements
 
-- macOS and Ghostty 1.4 or later
+- macOS and Ghostty 1.4 or later for the implemented adapter
 - `osascript`, `ps`, Python 3, and the macOS `install` utility
 
 The color CLI is agent-independent. Hook configuration is agent-specific; the
@@ -15,6 +16,26 @@ The helper walks up its caller's process chain to the nearest terminal TTY. It
 asks Ghostty for the title belonging to that exact TTY, then writes OSC 11 to
 the same device. If it cannot identify exactly one matching Ghostty terminal,
 it exits without changing a background.
+
+Platform adapters live in `bin/tuicolors_platforms` and are installed beside
+the CLI. The CLI selects an adapter from the operating system and
+`TERM_PROGRAM`. The included macOS Ghostty adapter uses AppleScript. Linux and
+Windows currently have only fallback stubs, which fail with an explanatory
+message.
+
+### Add a terminal adapter
+
+Create `bin/tuicolors_platforms/<platform>_<term_program>.py`. The terminal
+part is the lowercase `TERM_PROGRAM` value with runs of non-alphanumeric
+characters changed to `_` (for example, `TERM_PROGRAM=iTerm.app` selects
+`macos_iterm_app.py`). The installer automatically installs adapter modules.
+
+An adapter exports `name`, `get_terminal_records()`, `nearest_tty()`, and
+`write_color(terminal, color)`. Each record is a dictionary with `tty`,
+`directory`, and `title`; it may include extra fields for the app. The core
+matches `nearest_tty()` against each record's `tty` and passes the full record
+to `write_color`, so an adapter can use OSC 11, AppleScript, or another local
+mechanism. Keep app-specific discovery and targeting inside the adapter.
 
 Without an override, the first A–Z letter in the terminal title selects one of
 the fixed dark shades in `bin/tuicolors`. The transient `Action Required |`
@@ -28,15 +49,34 @@ Set an override from a Ghostty terminal or an agent shell:
 ~/.local/bin/tuicolors set blue
 ~/.local/bin/tuicolors set '#203050'
 ~/.local/bin/tuicolors set random
-~/.local/bin/tuicolors reset
+~/.local/bin/tuicolors clear
 ```
 
 Named colors use the fixed dark palette. Hex colors are saved exactly as
-entered. `random` generates and saves a dark color. The override is stored in
-`~/.config/tuicolors-ghostty-mac/directory-colors.json`, keyed by the
-canonical current directory. The hook applies it to every open Ghostty
-terminal whose working directory matches, so tabs with different titles share
-the same color. `reset` removes the override and restores title-derived colors.
+entered. `random` generates and saves a dark color. By default, the setting is
+stored as a hex color in `.tuicolor` inside the current directory, so it moves
+with the directory. The hook applies it to every open Ghostty terminal whose
+working directory matches, so tabs with different titles share the same color.
+`clear` (also available as `reset`) deletes the setting and restores
+title-derived colors.
+
+On installation, the default settings are written to
+`~/.config/tuicolors/config` (or `$XDG_CONFIG_HOME/tuicolors/config`). The
+installer preserves this file once it exists:
+
+```json
+{
+  "perDirectory": true,
+  "filename": ".tuicolor",
+  "addToGitignore": true
+}
+```
+
+Set `perDirectory` to `false` to store overrides in the user-level config,
+keyed by absolute directory path. Set `addToGitignore` to `false` to keep
+`.tuicolor` visible to Git. Existing overrides from earlier releases are
+migrated into the directory file the next time that directory is opened by a
+hook or changed with `set`.
 
 Agent hooks do not generally register slash commands. For example, Codex CLI
 removed custom prompts in 0.117.0, so `/color` and `/prompts:color` are

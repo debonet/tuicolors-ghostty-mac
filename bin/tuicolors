@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
-"""Set Ghostty terminal backgrounds by title or directory override."""
+"""Set terminal backgrounds by title or directory override."""
 
 from __future__ import annotations
 
 import argparse
 import colorsys
-import fcntl
 import json
 import os
 import re
 import secrets
-import subprocess
 import sys
 from pathlib import Path
+
+from tuicolors_platforms import for_current_platform
 
 
 PALETTE = {
@@ -46,7 +46,11 @@ PALETTE = {
 LETTER_COLORS = dict(zip("ABCDEFGHIJKLMNOPQRSTUVWXYZ", PALETTE.values()))
 TITLE_STATUS_PREFIX = re.compile(r"^.*Action Required\s*\|\s*")
 HEX_COLOR = re.compile(r"^#[0-9a-fA-F]{6}$")
-TTY_NAME = re.compile(r"^ttys[0-9]+$")
+DEFAULT_SETTINGS = {
+    "perDirectory": True,
+    "filename": ".tuicolor",
+    "addToGitignore": True,
+}
 
 
 def canonical_directory(path: str) -> str:
@@ -55,88 +59,183 @@ def canonical_directory(path: str) -> str:
 
 def config_directory() -> Path:
     root = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
+    return Path(root) / "tuicolors"
+
+
+def legacy_config_directory() -> Path:
+    root = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
     return Path(root) / "tuicolors-ghostty-mac"
 
 
-def override_file() -> Path:
-    return config_directory() / "directory-colors.json"
+def settings_file() -> Path:
+    return config_directory() / "config"
 
 
-def load_overrides() -> dict[str, str]:
-    path = override_file()
+def load_settings() -> dict[str, object]:
+    path = settings_file()
     if not path.exists():
-        return {}
+        return dict(DEFAULT_SETTINGS)
     try:
         payload = json.loads(path.read_text())
     except (OSError, json.JSONDecodeError) as exc:
-        raise RuntimeError(f"cannot read {path}: {exc}") from exc
-    directories = payload.get("directories", {}) if isinstance(payload, dict) else {}
-    if not isinstance(directories, dict):
-        raise RuntimeError(f"invalid directory-color data in {path}")
-    result = {str(key): str(value) for key, value in directories.items()}
-    if any(not HEX_COLOR.fullmatch(value) for value in result.values()):
-        raise RuntimeError(f"invalid color value in {path}")
+        raise RuntimeError(f"cannot read settings from {path}: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise RuntimeError(f"settings in {path} must be a JSON object")
+
+    settings = dict(DEFAULT_SETTINGS)
+    settings.update(payload)
+    if not isinstance(settings["perDirectory"], bool):
+        raise RuntimeError(f"perDirectory in {path} must be true or false")
+    if not isinstance(settings["addToGitignore"], bool):
+        raise RuntimeError(f"addToGitignore in {path} must be true or false")
+    filename = settings["filename"]
+    if (
+        not isinstance(filename, str)
+        or not filename
+        or filename in {".", "..", ".gitignore"}
+        or Path(filename).name != filename
+    ):
+        raise RuntimeError(f"filename in {path} must be a filename without directory components")
+    return settings
+
+
+def override_file(directory: str, settings: dict[str, object]) -> Path:
+    return Path(directory) / str(settings["filename"])
+
+
+def legacy_override_files() -> list[Path]:
+    return [
+        config_directory() / "directory-colors.json",
+        legacy_config_directory() / "directory-colors.json",
+    ]
+
+
+def read_global_overrides() -> dict[str, str]:
+    result: dict[str, str] = {}
+    for path in reversed(legacy_override_files()):
+        if not path.exists():
+            continue
+        try:
+            payload = json.loads(path.read_text())
+        except (OSError, json.JSONDecodeError) as exc:
+            raise RuntimeError(f"cannot read {path}: {exc}") from exc
+        directories = payload.get("directories", {}) if isinstance(payload, dict) else {}
+        if not isinstance(directories, dict):
+            raise RuntimeError(f"invalid directory-color data in {path}")
+        values = {str(key): str(value) for key, value in directories.items()}
+        if any(not HEX_COLOR.fullmatch(value) for value in values.values()):
+            raise RuntimeError(f"invalid color value in {path}")
+        result.update(values)
     return result
 
 
-def save_override(directory: str, color: str | None) -> None:
+def load_override(directory: str, settings: dict[str, object]) -> str | None:
+    if settings["perDirectory"]:
+        path = override_file(directory, settings)
+        if path.exists():
+            try:
+                color = path.read_text().strip()
+            except OSError as exc:
+                raise RuntimeError(f"cannot read directory color setting {path}: {exc}") from exc
+            if not HEX_COLOR.fullmatch(color):
+                raise RuntimeError(f"invalid color value in {path}")
+            return color.lower()
+
+    legacy_color = read_global_overrides().get(directory)
+    if legacy_color is None:
+        return None
+    if settings["perDirectory"]:
+        try:
+            save_override(directory, legacy_color, settings)
+        except (OSError, RuntimeError):
+            pass
+    return legacy_color
+
+
+def write_gitignore_entry(directory: str, filename: str) -> None:
+    directory_path = Path(directory)
+    repository_root = next(
+        (candidate for candidate in (directory_path, *directory_path.parents) if (candidate / ".git").exists()),
+        None,
+    )
+    if repository_root is None:
+        return
+    relative_path = (directory_path / filename).relative_to(repository_root).as_posix()
+    entry = filename if directory_path == repository_root else f"/{relative_path}"
+    path = repository_root / ".gitignore"
+    try:
+        content = path.read_text() if path.exists() else ""
+    except OSError as exc:
+        raise RuntimeError(f"cannot update {path}: {exc}") from exc
+    if entry in content.splitlines():
+        return
+    separator = "" if not content or content.endswith("\n") else "\n"
+    try:
+        path.write_text(content + separator + entry + "\n")
+    except OSError as exc:
+        raise RuntimeError(f"cannot update {path}: {exc}") from exc
+
+
+def update_global_override(directory: str, color: str | None) -> None:
+    def update():
+        if color is None:
+            for path in legacy_override_files():
+                if not path.exists():
+                    continue
+                try:
+                    payload = json.loads(path.read_text())
+                except (OSError, json.JSONDecodeError) as exc:
+                    raise RuntimeError(f"cannot read {path}: {exc}") from exc
+                directories = payload.get("directories", {}) if isinstance(payload, dict) else {}
+                if not isinstance(directories, dict):
+                    raise RuntimeError(f"invalid directory-color data in {path}")
+                current = {str(key): str(value) for key, value in directories.items()}
+                current.pop(directory, None)
+                temporary = path.with_name(f"{path.name}.tmp.{os.getpid()}")
+                temporary.write_text(json.dumps({"version": 1, "directories": current}, indent=2) + "\n")
+                os.replace(temporary, path)
+            return
+
+        current = read_global_overrides()
+        current[directory] = color
+        path = config_directory() / "directory-colors.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_name(f"{path.name}.tmp.{os.getpid()}")
+        temporary.write_text(json.dumps({"version": 1, "directories": current}, indent=2) + "\n")
+        os.replace(temporary, path)
+
+    if os.name == "nt":
+        if color is None and not any(path.exists() for path in legacy_override_files()):
+            return
+        update()
+        return
+    import fcntl
+
+    if color is None and not any(path.exists() for path in legacy_override_files()):
+        return
     folder = config_directory()
     folder.mkdir(parents=True, exist_ok=True)
     lock_path = folder / ".lock"
     with lock_path.open("a") as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-        current = load_overrides()
+        update()
+
+
+def save_override(directory: str, color: str | None, settings: dict[str, object]) -> None:
+    if settings["perDirectory"]:
+        path = override_file(directory, settings)
         if color is None:
-            current.pop(directory, None)
+            path.unlink(missing_ok=True)
         else:
-            current[directory] = color
-        path = override_file()
-        temporary = folder / f"directory-colors.json.tmp.{os.getpid()}"
-        temporary.write_text(json.dumps({"version": 1, "directories": current}, indent=2) + "\n")
-        os.replace(temporary, path)
+            temporary = path.with_name(f"{path.name}.tmp.{os.getpid()}")
+            temporary.write_text(color + "\n")
+            os.replace(temporary, path)
+        if settings["addToGitignore"] and color is not None:
+            write_gitignore_entry(directory, path.name)
+        update_global_override(directory, None)
+        return
 
-
-def get_terminal_records() -> list[dict[str, str]]:
-    script = '\n'.join(
-        [
-            'tell application "Ghostty"',
-            'set outputText to ""',
-            'repeat with terminalItem in every terminal',
-            'set outputText to outputText & (tty of terminalItem) & (ASCII character 9) & (working directory of terminalItem) & (ASCII character 9) & (name of terminalItem) & linefeed',
-            'end repeat',
-            'return outputText',
-            'end tell',
-        ]
-    )
-    result = subprocess.run(["osascript", "-e", script], text=True, capture_output=True)
-    if result.returncode:
-        raise RuntimeError(result.stderr.strip() or "Ghostty AppleScript query failed")
-    terminals = []
-    for line in result.stdout.splitlines():
-        fields = line.split("\t", 2)
-        if len(fields) != 3:
-            continue
-        tty, directory, title = fields
-        if tty.startswith("/dev/") and directory:
-            terminals.append({"tty": tty, "directory": canonical_directory(directory), "title": title})
-    return terminals
-
-
-def nearest_tty() -> str:
-    pid = os.getppid()
-    for _ in range(32):
-        if pid <= 1:
-            break
-        result = subprocess.run(["ps", "-p", str(pid), "-o", "tty="], text=True, capture_output=True)
-        tty = result.stdout.strip()
-        if TTY_NAME.fullmatch(tty):
-            return f"/dev/{tty}"
-        result = subprocess.run(["ps", "-p", str(pid), "-o", "ppid="], text=True, capture_output=True)
-        try:
-            pid = int(result.stdout.strip())
-        except ValueError:
-            break
-    raise RuntimeError("could not identify a terminal TTY in the caller ancestry")
+    update_global_override(directory, color)
 
 
 def title_color(title: str) -> str:
@@ -167,45 +266,37 @@ def parse_color(value: str) -> str:
     raise RuntimeError(f"use a color name ({names}), #rrggbb, or random")
 
 
-def write_color(tty: str, color: str) -> None:
-    if not re.fullmatch(r"/dev/ttys[0-9]+", tty):
-        raise RuntimeError(f"refusing to write to an unexpected terminal device: {tty}")
-    with open(tty, "w") as terminal:
-        terminal.write(f"\033]11;{color}\033\\")
-
-
-def set_directory(directory: str, color: str) -> int:
-    matching = [term for term in get_terminal_records() if term["directory"] == directory]
-    save_override(directory, color)
+def set_directory(directory: str, color: str, platform, settings: dict[str, object]) -> int:
+    save_override(directory, color, settings)
+    matching = [term for term in platform.get_terminal_records() if term["directory"] == directory]
     for terminal in matching:
-        write_color(terminal["tty"], color)
-    print(f"Saved {color} for {directory}; updated {len(matching)} Ghostty terminal(s).")
+        platform.write_color(terminal, color)
+    print(f"Saved {color} for {directory}; updated {len(matching)} {platform.name} terminal(s).")
     return 0
 
 
-def reset_directory(directory: str) -> int:
-    terminals = [term for term in get_terminal_records() if term["directory"] == directory]
-    save_override(directory, None)
+def reset_directory(directory: str, platform, settings: dict[str, object]) -> int:
+    save_override(directory, None, settings)
+    terminals = [term for term in platform.get_terminal_records() if term["directory"] == directory]
     for terminal in terminals:
-        write_color(terminal["tty"], title_color(terminal["title"]))
-    print(f"Removed the color override for {directory}; restored title colors on {len(terminals)} Ghostty terminal(s).")
+        platform.write_color(terminal, title_color(terminal["title"]))
+    print(f"Removed the color override for {directory}; restored title colors on {len(terminals)} {platform.name} terminal(s).")
     return 0
 
 
-def apply(directory: str) -> int:
-    overrides = load_overrides()
-    if directory in overrides:
-        color = overrides[directory]
-        terminals = [term for term in get_terminal_records() if term["directory"] == directory]
+def apply(directory: str, platform, settings: dict[str, object]) -> int:
+    color = load_override(directory, settings)
+    if color is not None:
+        terminals = [term for term in platform.get_terminal_records() if term["directory"] == directory]
         for terminal in terminals:
-            write_color(terminal["tty"], color)
+            platform.write_color(terminal, color)
         return 0
 
-    tty = nearest_tty()
-    matches = [term for term in get_terminal_records() if term["tty"] == tty]
+    tty = platform.nearest_tty()
+    matches = [term for term in platform.get_terminal_records() if term["tty"] == tty]
     if len(matches) != 1:
-        raise RuntimeError(f"expected one Ghostty terminal for {tty}; found {len(matches)}")
-    write_color(tty, title_color(matches[0]["title"]))
+        raise RuntimeError(f"expected one {platform.name} terminal for {tty}; found {len(matches)}")
+    platform.write_color(matches[0], title_color(matches[0]["title"]))
     return 0
 
 
@@ -217,18 +308,20 @@ def main() -> int:
     set_parser = commands.add_parser("set", help="save and apply a directory color")
     set_parser.add_argument("color")
     set_parser.add_argument("--cwd", default=os.getcwd())
-    reset_parser = commands.add_parser("reset", help="remove a directory override")
-    reset_parser.add_argument("--cwd", default=os.getcwd())
+    clear_parser = commands.add_parser("clear", aliases=["reset"], help="remove a directory override")
+    clear_parser.add_argument("--cwd", default=os.getcwd())
     args = parser.parse_args()
 
     try:
+        platform = for_current_platform()
+        settings = load_settings()
         directory = canonical_directory(args.cwd)
         if args.action == "apply":
-            return apply(directory)
+            return apply(directory, platform, settings)
         if args.action == "set":
-            return set_directory(directory, parse_color(args.color))
-        return reset_directory(directory)
-    except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+            return set_directory(directory, parse_color(args.color), platform, settings)
+        return reset_directory(directory, platform, settings)
+    except (OSError, RuntimeError) as exc:
         print(f"tuicolors: {exc}", file=sys.stderr)
         return 1
 
