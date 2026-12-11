@@ -49,11 +49,9 @@ hooks = config.setdefault("hooks", {})
 if not isinstance(hooks, dict):
     raise SystemExit(f"{hooks_file}: 'hooks' must be a JSON object")
 
-for event in ("SessionStart", "UserPromptSubmit"):
-    groups = hooks.setdefault(event, [])
+for groups in hooks.values():
     if not isinstance(groups, list):
-        raise SystemExit(f"{hooks_file}: hooks.{event} must be an array")
-
+        continue
     for group in groups:
         if isinstance(group, dict) and isinstance(group.get("hooks"), list):
             group["hooks"] = [
@@ -61,6 +59,11 @@ for event in ("SessionStart", "UserPromptSubmit"):
                 for item in group["hooks"]
                 if not isinstance(item, dict) or item.get("command") != legacy_command
             ]
+
+for event in ("SessionStart", "UserPromptSubmit"):
+    groups = hooks.setdefault(event, [])
+    if not isinstance(groups, list):
+        raise SystemExit(f"{hooks_file}: hooks.{event} must be an array")
 
     group = next(
         (item for item in groups if isinstance(item, dict) and not item.get("matcher") and isinstance(item.get("hooks"), list)),
@@ -88,6 +91,7 @@ for event in ("SessionStart", "UserPromptSubmit"):
 temporary = hooks_file.with_name(f"{hooks_file.name}.tmp.{os.getpid()}")
 temporary.write_text(json.dumps(config, indent=2) + "\n")
 os.replace(temporary, hooks_file)
+Path(legacy_command).unlink(missing_ok=True)
 PY
 
 printf 'Installed tuicolors and Codex hooks.\n'
